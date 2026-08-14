@@ -1,0 +1,10 @@
+bin/
+bin-kks/
+obj/
+obj-kks/
+
+*.user
+*.suo
+.vs/
+.idea/
+Local.props

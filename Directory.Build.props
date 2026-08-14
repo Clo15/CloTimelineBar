@@ -1,0 +1,15 @@
+<Project>
+
+  <!-- Untracked, optional. Point KKDir / KKSDir at your own installs so the default paths in the
+       csproj files don't have to be edited. -->
+  <Import Project="Local.props" Condition="Exists('Local.props')" />
+
+  <!-- The KK and KKS projects share this folder, so the KKS one needs its own intermediate and output
+       paths or the two fight over obj\project.assets.json. This has to be set before
+       Microsoft.Common.props is imported, which is why it lives here rather than in the csproj. -->
+  <PropertyGroup Condition="'$(MSBuildProjectFile)' == 'CloTimelineBar.KKS.csproj'">
+    <BaseIntermediateOutputPath>obj-kks\</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin-kks\</BaseOutputPath>
+  </PropertyGroup>
+
+</Project>

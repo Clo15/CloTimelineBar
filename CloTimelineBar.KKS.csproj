@@ -1,0 +1,77 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Same CloTimelineBar.cs as the KK project. KKS only differs in target framework and in which
+       assemblies the references resolve to: KKSAPI instead of KKAPI, and Unity 2019's split modules
+       instead of the single UnityEngine.dll. Timeline's API, its window paths, its 20-frame scene-load
+       defer and HideAllUI's canvas names are identical between the two games. -->
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <AssemblyName>CloTimelineBar</AssemblyName>
+    <Description>Transport bar for Timeline: play/pause, seek and a camera-track toggle without opening the Timeline window (KKS)</Description>
+    <Version>1.0.0</Version>
+    <LangVersion>latest</LangVersion>
+    <!-- No pdb: it would otherwise embed the absolute build path in the shipped assembly. -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <!-- Override with -p:KKSDir=... or a local, untracked Local.props -->
+    <KKSDir Condition="'$(KKSDir)' == ''">C:\Games\KoikatsuSunshine</KKSDir>
+    <!-- bin-kks\ / obj-kks\ are set in Directory.Build.props; they must land before Common.props. -->
+  </PropertyGroup>
+
+  <!-- The KK project lives in this folder too; don't compile its generated AssemblyInfo. -->
+  <ItemGroup>
+    <Compile Remove="obj\**" />
+    <Compile Remove="bin\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx">
+      <HintPath>$(KKSDir)\BepInEx\core\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Timeline">
+      <HintPath>$(KKSDir)\BepInEx\plugins\Timeline.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="KKSAPI">
+      <HintPath>$(KKSDir)\BepInEx\plugins\KKSAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Unity 2019 splits UnityEngine into modules; the facade alone doesn't carry the types. -->
+    <Reference Include="UnityEngine">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(KKSDir)\CharaStudio_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
