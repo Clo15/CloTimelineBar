@@ -4,7 +4,7 @@
     <TargetFramework>net35</TargetFramework>
     <AssemblyName>CloTimelineBar</AssemblyName>
     <Description>Transport bar for Timeline: play/pause, seek and a camera-track toggle without opening the Timeline window</Description>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <LangVersion>latest</LangVersion>
     <!-- No pdb: it would otherwise embed the absolute build path in the shipped assembly. -->
     <DebugType>none</DebugType>

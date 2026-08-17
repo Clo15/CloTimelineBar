@@ -21,7 +21,7 @@ namespace CloTimelineBar
     public class CloTimelineBar : BaseUnityPlugin
     {
         public const string GUID = "clo.timelinebar";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         private const string TimelineGUID = "com.joan6694.illusionplugins.timeline";
         private const string PlayButtonsPath = "Buttons/Play Buttons/";
@@ -53,6 +53,7 @@ namespace CloTimelineBar
         private ConfigEntry<bool> _show;
         private ConfigEntry<float> _opacity;
         private ConfigEntry<int> _widthPercent;
+        private ConfigEntry<int> _horizontalPercent;
         private ConfigEntry<int> _bottomOffset;
 
         private GameObject _root;
@@ -90,6 +91,11 @@ namespace CloTimelineBar
                 "Width of the bar as a percentage of the screen.",
                 new AcceptableValueRange<int>(20, 100)));
 
+            _horizontalPercent = Config.Bind("General", "Horizontal position", 50, new ConfigDescription(
+                "Where the bar sits across the screen: 0 is hard left, 50 centred, 100 hard right. " +
+                "Move it right to clear the studio menus down the left side.",
+                new AcceptableValueRange<int>(0, 100)));
+
             _bottomOffset = Config.Bind("General", "Distance from bottom", 0, new ConfigDescription(
                 "Pixels between the bar and the bottom edge of the screen. Negative pushes it off the edge.",
                 new AcceptableValueRange<int>(-16, 400)));
@@ -97,6 +103,7 @@ namespace CloTimelineBar
             _show.SettingChanged += (s, e) => Apply();
             _opacity.SettingChanged += (s, e) => Apply();
             _widthPercent.SettingChanged += (s, e) => Apply();
+            _horizontalPercent.SettingChanged += (s, e) => Apply();
             _bottomOffset.SettingChanged += (s, e) => Apply();
 
             StartCoroutine(BuildWhenTimelineReady());
@@ -449,9 +456,12 @@ namespace CloTimelineBar
             RefreshVisibility();
             _group.alpha = _opacity.Value;
 
-            float half = _widthPercent.Value / 200f;
-            _bar.anchorMin = new Vector2(0.5f - half, 0f);
-            _bar.anchorMax = new Vector2(0.5f + half, 0f);
+            // The bar spans `width` of the screen and slides across the leftover space, so position 50
+            // lands centred whatever the width is, and 0 / 100 sit flush against either edge.
+            float width = _widthPercent.Value / 100f;
+            float left = _horizontalPercent.Value / 100f * (1f - width);
+            _bar.anchorMin = new Vector2(left, 0f);
+            _bar.anchorMax = new Vector2(left + width, 0f);
             _bar.sizeDelta = new Vector2(0f, BarHeight);
             _bar.anchoredPosition = new Vector2(0f, _bottomOffset.Value);
         }
