@@ -8,7 +8,7 @@
     <TargetFramework>net46</TargetFramework>
     <AssemblyName>CloTimelineBar</AssemblyName>
     <Description>Transport bar for Timeline: play/pause, seek and a camera-track toggle without opening the Timeline window (KKS)</Description>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <LangVersion>latest</LangVersion>
     <!-- No pdb: it would otherwise embed the absolute build path in the shipped assembly. -->
     <DebugType>none</DebugType>

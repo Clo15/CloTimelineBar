@@ -21,7 +21,7 @@ namespace CloTimelineBar
     public class CloTimelineBar : BaseUnityPlugin
     {
         public const string GUID = "clo.timelinebar";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         private const string TimelineGUID = "com.joan6694.illusionplugins.timeline";
         private const string PlayButtonsPath = "Buttons/Play Buttons/";
@@ -33,18 +33,22 @@ namespace CloTimelineBar
         private const float TimeWidth = 74f;
         private const float TrackInset = 5f;
         private const float HandleWidth = 4f;
+        // Less than half a pixel of track, so a long timeline doesn't redraw the bar for nothing.
+        private const float SeekStep = 0.00025f;
+        private const float LabelInterval = 1f / 15f;
         // Timeline rebuilds its interpolables in ExecuteDelayed2(..., 20) off its own ExtendedSave hook,
         // clearing the old ones first, so anything read before frame 20 sees an empty list.
         private const int RescanDelayFrames = 30;
 
-        // The six camera tracks Timeline registers, matching the rows in its interpolable list.
+        // Timeline's camera tracks: the free camera, and which camera object the view goes through.
         private static readonly HashSet<string> CameraIds = new HashSet<string>
         {
-            "cameraOPos", "cameraORot", "cameraOZoom", "cameraFOV", "cameraPos", "cameraRot"
+            "cameraOPos", "cameraORot", "cameraOZoom", "cameraFOV", "cameraPos", "cameraRot",
+            "cameraActive"
         };
 
         private static readonly Color IdleTint = new Color(1f, 1f, 1f, 0.62f);
-        private static readonly Color OffTint = new Color(1f, 1f, 1f, 0.18f);
+        private static readonly Color OffTint = new Color(1f, 1f, 1f, 0.4f);
         private static readonly Color PressedTint = new Color(0.75f, 0.75f, 0.75f, 1f);
         private static readonly Color TrackColor = new Color(1f, 1f, 1f, 0.16f);
         private static readonly Color FillColor = new Color(1f, 1f, 1f, 0.5f);
@@ -66,17 +70,25 @@ namespace CloTimelineBar
         private Texture _playTexture;
         private Texture _pauseTexture;
         private Button _cameraButton;
-        private RectTransform _playRect;
+        private Image _cameraIcon;
+        private Sprite _cameraOnSprite;
+        private Sprite _cameraOffSprite;
 
         private bool _studioUIVisible = true;
-        private bool _hasCameraTracks;
-        private bool _cameraTracksOn = true;
+        private bool _cameraShown;
+        private bool _cameraOn;
         private bool _hasTimelineData;
         private bool _writingSlider;
         private bool _lastPlaying;
         private int _lastTime = -1;
         private int _lastDuration = -1;
+        private float _nextLabelTime;
         private string _durationSuffix = string.Empty;
+
+        private readonly List<Timeline.Interpolable> _cameraTracks = new List<Timeline.Interpolable>();
+        // What the camera button switched off, so switching back on restores that and nothing else.
+        private readonly List<Timeline.Interpolable> _switchedOffTracks = new List<Timeline.Interpolable>();
+        private Studio.OCICamera _switchedOffCamera;
 
         internal void Awake()
         {
@@ -169,30 +181,35 @@ namespace CloTimelineBar
             _bar = UIUtility.CreateNewUIObject("Bar", canvas.transform);
             _bar.pivot = new Vector2(0.5f, 0f);
 
-            _cameraButton = CreateSpriteButton("CameraTracks", BuildCameraSprite(), Gap, ToggleCameraTracks);
-            _playIcon = CreateIconButton("PlayPause", _playTexture, Gap, TL.Play);
-            _playRect = (RectTransform)_playIcon.transform;
+            _cameraOnSprite = BuildCameraSprite(false);
+            _cameraOffSprite = BuildCameraSprite(true);
+            _cameraButton = CreateButton("Camera", ToggleCamera, out _cameraIcon);
+            CreateButton("PlayPause", TL.Play, out _playIcon);
+            _playIcon.texture = _playTexture;
 
             CreateSeekTrack();
             CreateTimeLabel();
 
             StudioSaveLoadApi.SceneLoad += OnSceneLoad;
+            _cameraButton.gameObject.SetActive(false);
+            LayoutControls(false);
+            ShowCameraState(false);
             Rescan();
         }
 
         // Play slides left and the track grows when there is no camera button to make room for.
         private void LayoutControls(bool cameraVisible)
         {
-            _playRect.anchoredPosition = new Vector2(cameraVisible ? Gap * 2f + IconSize : Gap, 0f);
+            _playIcon.rectTransform.anchoredPosition = new Vector2(cameraVisible ? Gap * 2f + IconSize : Gap, 0f);
 
             float trackLeft = cameraVisible ? Gap * 3f + IconSize * 2f : Gap * 2f + IconSize;
             var rect = (RectTransform)_seek.transform;
             rect.offsetMin = new Vector2(trackLeft, TrackInset);
         }
 
-        private RawImage CreateIconButton(string name, Texture icon, float x, UnityAction onClick)
+        private Button CreateButton<T>(string name, UnityAction onClick, out T graphic) where T : Graphic
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage), typeof(Button));
+            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(T), typeof(Button));
 
             var rect = (RectTransform)go.transform;
             rect.SetParent(_bar, false);
@@ -200,13 +217,13 @@ namespace CloTimelineBar
             rect.anchorMax = new Vector2(0f, 0.5f);
             rect.pivot = new Vector2(0f, 0.5f);
             rect.sizeDelta = new Vector2(IconSize, IconSize);
-            rect.anchoredPosition = new Vector2(x, 0f);
+            rect.anchoredPosition = new Vector2(Gap, 0f);
 
-            var graphic = go.GetComponent<RawImage>();
-            graphic.texture = icon;
+            graphic = go.GetComponent<T>();
 
             var button = go.GetComponent<Button>();
             button.targetGraphic = graphic;
+            button.navigation = NoNavigation;
 
             var colors = button.colors;
             colors.normalColor = IdleTint;
@@ -215,13 +232,21 @@ namespace CloTimelineBar
             button.colors = colors;
             button.onClick.AddListener(onClick);
 
-            return graphic;
+            return button;
+        }
+
+        // A control that can be navigated to stays selected after a click, and then takes the arrow
+        // keys and Enter / Space from the studio.
+        private static Navigation NoNavigation
+        {
+            get { return new Navigation { mode = Navigation.Mode.None }; }
         }
 
         // Camcorder seen from the side: rounded body, gap, flared lens. Timeline ships no camera art, so
         // this is generated. White, because the button's colour tint supplies the shade. The gap between
-        // body and lens is what keeps the two masses distinguishable once scaled down to 18px.
-        private static Sprite BuildCameraSprite()
+        // body and lens is what keeps the two masses distinguishable once scaled down to 18px. The off
+        // version is struck through, with a clear edge so the line still reads against the body.
+        private static Sprite BuildCameraSprite(bool struckOut)
         {
             const int size = 64;
             var pixels = new Color32[size * size];
@@ -248,7 +273,17 @@ namespace CloTimelineBar
                         lens = Mathf.Abs(y - 31.5f) <= half;
                     }
 
-                    pixels[y * size + x] = body || lens ? opaque : clear;
+                    bool filled = body || lens;
+                    if (struckOut)
+                    {
+                        float fromLine = Mathf.Abs(x - y) * 0.7071f;
+                        if (fromLine <= 3f)
+                            filled = x >= 6 && x <= 57;
+                        else if (fromLine <= 7f)
+                            filled = false;
+                    }
+
+                    pixels[y * size + x] = filled ? opaque : clear;
                 }
             }
 
@@ -264,56 +299,111 @@ namespace CloTimelineBar
             return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f));
         }
 
-        // Same shape as CreateIconButton, but Image/Sprite rather than RawImage/Texture.
-        private Button CreateSpriteButton(string name, Sprite icon, float x, UnityAction onClick)
+        // Off means the user has the view: the camera tracks stop (Interpolate() skips a disabled
+        // interpolable outright, exactly like the checkbox on its row) and the studio's camera menu goes
+        // to "-". On puts back only what off took away, so tracks the scene keeps disabled stay disabled.
+        private void ToggleCamera()
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+            var studio = Studio.Studio.Instance;
 
-            var rect = (RectTransform)go.transform;
-            rect.SetParent(_bar, false);
-            rect.anchorMin = new Vector2(0f, 0.5f);
-            rect.anchorMax = new Vector2(0f, 0.5f);
-            rect.pivot = new Vector2(0f, 0.5f);
-            rect.sizeDelta = new Vector2(IconSize, IconSize);
-            rect.anchoredPosition = new Vector2(x, 0f);
+            if (IsCameraOn())
+            {
+                _switchedOffTracks.Clear();
+                foreach (var track in _cameraTracks)
+                {
+                    if (!track.enabled)
+                        continue;
 
-            var graphic = go.GetComponent<Image>();
-            graphic.sprite = icon;
-            graphic.preserveAspect = icon != null;
-            graphic.color = Color.white;
+                    track.enabled = false;
+                    _switchedOffTracks.Add(track);
+                }
 
-            var button = go.GetComponent<Button>();
-            button.targetGraphic = graphic;
+                _switchedOffCamera = studio.ociCamera;
+                if (_switchedOffCamera != null)
+                    studio.ChangeCamera(_switchedOffCamera, false);
+            }
+            else
+            {
+                // Nothing remembered means the scene was saved with its camera off.
+                bool remembered = _switchedOffTracks.Count > 0 || _switchedOffCamera != null;
+                foreach (var track in remembered ? _switchedOffTracks : _cameraTracks)
+                    track.enabled = true;
 
-            var colors = button.colors;
-            colors.normalColor = IdleTint;
-            colors.highlightedColor = Color.white;
-            colors.pressedColor = PressedTint;
-            button.colors = colors;
-            button.onClick.AddListener(onClick);
+                if (StillInScene(_switchedOffCamera))
+                    studio.ChangeCamera(_switchedOffCamera, true);
 
-            return button;
-        }
+                ForgetSwitchedOff();
+            }
 
-        // Flips Interpolable.enabled on the camera tracks, which is exactly what the checkbox on each
-        // row in the Timeline window does - Interpolate() skips a disabled interpolable outright.
-        private void ToggleCameraTracks()
-        {
-            bool turnOff = _cameraTracksOn;
-
-            foreach (var interpolable in TL.GetAllInterpolables(false))
-                if (CameraIds.Contains(interpolable.id))
-                    interpolable.enabled = !turnOff;
-
-            SetCameraButtonState(!turnOff);
+            RefreshCameraButton();
 
             // Only the window's checkboxes are left stale by this, and only while it is open.
             if (TL.InterfaceVisible)
                 TL.RefreshInterpolablesList();
         }
 
+        private bool IsCameraOn()
+        {
+            if (Studio.Studio.Instance.ociCamera != null)
+                return true;
+
+            foreach (var track in _cameraTracks)
+                if (track.enabled)
+                    return true;
+
+            return false;
+        }
+
+        private static bool StillInScene(Studio.OCICamera camera)
+        {
+            return camera != null && Studio.Studio.GetCtrlInfo(camera.objectInfo.dicKey) == camera;
+        }
+
+        private void ForgetSwitchedOff()
+        {
+            _switchedOffTracks.Clear();
+            _switchedOffCamera = null;
+        }
+
+        // Reads the real state rather than remembering the last press, so the icon also follows the
+        // studio's camera menu and the checkboxes in the Timeline window.
+        private void RefreshCameraButton()
+        {
+            bool on = IsCameraOn();
+            bool shown = on || _cameraTracks.Count > 0 || _switchedOffCamera != null;
+
+            if (shown != _cameraShown)
+            {
+                _cameraShown = shown;
+                _cameraButton.gameObject.SetActive(shown);
+                LayoutControls(shown);
+            }
+
+            if (on != _cameraOn)
+            {
+                _cameraOn = on;
+                ShowCameraState(on);
+            }
+        }
+
+        private void ShowCameraState(bool on)
+        {
+            _cameraIcon.sprite = on ? _cameraOnSprite : _cameraOffSprite;
+
+            var colors = _cameraButton.colors;
+            colors.normalColor = on ? IdleTint : OffTint;
+            _cameraButton.colors = colors;
+        }
+
         private void OnSceneLoad(object sender, SceneLoadEventArgs e)
         {
+            // An import adds to the scene, so what was switched off is still there to switch back on.
+            if (e.Operation != SceneOperationKind.Import)
+            {
+                _cameraTracks.Clear();
+                ForgetSwitchedOff();
+            }
+
             StartCoroutine(RescanWhenSettled());
         }
 
@@ -325,43 +415,23 @@ namespace CloTimelineBar
             Rescan();
         }
 
-        // Answers all three questions about the loaded scene in a single walk. keyframes is a
-        // SortedList, so Count is O(1); no LINQ and nothing boxed.
+        // keyframes is a SortedList, so Count is O(1); no LINQ and nothing boxed.
         private void Rescan()
         {
-            bool hasKeyframes = false;
-            bool hasCamera = false;
-            bool cameraOn = false;
+            _hasTimelineData = false;
+            _cameraTracks.Clear();
 
             foreach (var interpolable in TL.GetAllInterpolables(false))
             {
                 if (interpolable.keyframes.Count > 0)
-                    hasKeyframes = true;
+                    _hasTimelineData = true;
 
-                if (!CameraIds.Contains(interpolable.id))
-                    continue;
-
-                hasCamera = true;
-                if (interpolable.enabled)
-                    cameraOn = true;
+                if (CameraIds.Contains(interpolable.id))
+                    _cameraTracks.Add(interpolable);
             }
 
-            _hasTimelineData = hasKeyframes;
             RefreshVisibility();
-
-            _hasCameraTracks = hasCamera;
-            _cameraButton.gameObject.SetActive(hasCamera);
-            LayoutControls(hasCamera);
-            SetCameraButtonState(hasCamera && cameraOn);
-        }
-
-        private void SetCameraButtonState(bool on)
-        {
-            _cameraTracksOn = on;
-
-            var colors = _cameraButton.colors;
-            colors.normalColor = on ? IdleTint : OffTint;
-            _cameraButton.colors = colors;
+            RefreshCameraButton();
         }
 
         // Normalised 0..1, so a duration change needs no maxValue bookkeeping.
@@ -371,6 +441,7 @@ namespace CloTimelineBar
             _seek.minValue = 0f;
             _seek.maxValue = 1f;
             _seek.wholeNumbers = false;
+            _seek.navigation = NoNavigation;
             _seek.onValueChanged.AddListener(OnSeek);
 
             var rect = (RectTransform)_seek.transform;
@@ -382,29 +453,27 @@ namespace CloTimelineBar
             var background = _seek.transform.Find("Background") as RectTransform;
             if (background != null)
             {
-                Tint(background.GetComponent<Image>(), TrackColor);
+                Flatten(background.GetComponent<Image>(), TrackColor);
                 background.offsetMin = new Vector2(background.offsetMin.x, -3f);
                 background.offsetMax = new Vector2(background.offsetMax.x, 3f);
             }
 
             // DefaultControls insets these by half the handle width so the handle can't overflow the
-            // ends, which leaves time 0 short of the left edge. Zero it so the track spans fully.
-            StretchHorizontally(_seek.fillRect != null ? _seek.fillRect.parent as RectTransform : null);
-            StretchHorizontally(_seek.handleRect != null ? _seek.handleRect.parent as RectTransform : null);
-
+            // ends, which leaves time 0 short of the left edge. The fill also carries 10 units of extra
+            // width, which put its left end 5 units outside the track.
             if (_seek.fillRect != null)
-                Tint(_seek.fillRect.GetComponent<Image>(), FillColor);
+            {
+                InsetHorizontally(_seek.fillRect.parent as RectTransform, 0f);
+                _seek.fillRect.sizeDelta = Vector2.zero;
+                Flatten(_seek.fillRect.GetComponent<Image>(), FillColor);
+            }
 
-            // Stock handle is the round Knob sprite; clearing it leaves a narrow playhead.
+            // Stock handle is the round Knob sprite; flat, it is a narrow playhead. Its area is inset by
+            // half its width so that it starts and ends flush with the track.
             if (_seek.handleRect != null)
             {
-                var handle = _seek.handleRect.GetComponent<Image>();
-                if (handle != null)
-                {
-                    handle.sprite = null;
-                    handle.color = Color.white;
-                }
-
+                InsetHorizontally(_seek.handleRect.parent as RectTransform, HandleWidth / 2f);
+                Flatten(_seek.handleRect.GetComponent<Image>(), Color.white);
                 _seek.handleRect.sizeDelta = new Vector2(HandleWidth, 0f);
             }
         }
@@ -414,6 +483,7 @@ namespace CloTimelineBar
             _timeText = UIUtility.CreateText("Time", _bar, "0.00 / 0.00");
             _timeText.alignment = TextAnchor.MiddleRight;
             _timeText.resizeTextForBestFit = false;
+            _timeText.horizontalOverflow = HorizontalWrapMode.Overflow;
             _timeText.fontSize = 12;
             _timeText.color = TextColor;
 
@@ -425,19 +495,23 @@ namespace CloTimelineBar
             rect.anchoredPosition = Vector2.zero;
         }
 
-        private static void StretchHorizontally(RectTransform rect)
+        private static void InsetHorizontally(RectTransform rect, float inset)
         {
             if (rect == null)
                 return;
 
-            rect.offsetMin = new Vector2(0f, rect.offsetMin.y);
-            rect.offsetMax = new Vector2(0f, rect.offsetMax.y);
+            rect.offsetMin = new Vector2(inset, rect.offsetMin.y);
+            rect.offsetMax = new Vector2(-inset, rect.offsetMax.y);
         }
 
-        private static void Tint(Graphic graphic, Color color)
+        // No sprite: the stock ones have soft, rounded ends that don't line up with each other.
+        private static void Flatten(Image image, Color color)
         {
-            if (graphic != null)
-                graphic.color = color;
+            if (image == null)
+                return;
+
+            image.sprite = null;
+            image.color = color;
         }
 
         private void OnSeek(float normalised)
@@ -490,7 +564,11 @@ namespace CloTimelineBar
             {
                 _lastPlaying = TL.isPlaying;
                 _playIcon.texture = _lastPlaying ? _pauseTexture : _playTexture;
+                // The colour Timeline's own toolbar button takes while playing.
+                _playIcon.color = _lastPlaying ? Color.yellow : Color.white;
             }
+
+            RefreshCameraButton();
 
             float duration = TL.duration;
             float playbackTime = TL.playbackTime;
@@ -501,7 +579,7 @@ namespace CloTimelineBar
 
         private void SyncSlider(float normalised)
         {
-            if (Mathf.Approximately(normalised, _seek.value))
+            if (Mathf.Abs(normalised - _seek.value) < SeekStep)
                 return;
 
             _writingSlider = true;
@@ -515,7 +593,8 @@ namespace CloTimelineBar
             }
         }
 
-        // Compared as hundredths so a paused timeline builds no strings at all.
+        // Compared as hundredths so a paused timeline builds no strings at all, and held to 15 a second
+        // while playing, where the hundredths can't be read anyway.
         private void SyncTimeLabel(float playbackTime, float duration)
         {
             int time = Mathf.RoundToInt(playbackTime * 100f);
@@ -523,13 +602,27 @@ namespace CloTimelineBar
             if (time == _lastTime && total == _lastDuration)
                 return;
 
-            // The duration half only changes when the scene does, so it is not rebuilt every frame.
             if (total != _lastDuration)
-                _durationSuffix = " / " + duration.ToString("0.00");
+                FitTimeLabel(duration.ToString("0.00"));
+            else if (_lastPlaying && Time.unscaledTime < _nextLabelTime)
+                return;
 
+            _nextLabelTime = Time.unscaledTime + LabelInterval;
             _lastTime = time;
             _lastDuration = total;
             _timeText.text = playbackTime.ToString("0.00") + _durationSuffix;
+        }
+
+        // Room for the longest time this duration can show, taken from the track. 100 seconds
+        // already needs more than the default width.
+        private void FitTimeLabel(string duration)
+        {
+            _durationSuffix = " / " + duration;
+            _timeText.text = duration + _durationSuffix;
+
+            float width = Mathf.Max(TimeWidth, Mathf.Ceil(_timeText.preferredWidth) + 2f);
+            _timeText.rectTransform.sizeDelta = new Vector2(width, 0f);
+            ((RectTransform)_seek.transform).offsetMax = new Vector2(-(width + Gap), -TrackInset);
         }
 
         internal void OnDestroy()
